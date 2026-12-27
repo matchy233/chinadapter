@@ -11,8 +11,8 @@ services:
       args:
         VERSION: 0.0.0-local
     ports:
-      - "10809:10809"
-      - "10808:10808"
+      - "127.0.0.1:10809:10809"
+      - "127.0.0.1:10808:10808"
     user: "65532:65532"
     working_dir: /chinadapter
     init: true
