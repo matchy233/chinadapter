@@ -135,7 +135,7 @@ func TestSessionManagerCachedRefusalReconnectsOnce(t *testing.T) {
 				}
 				var dials int
 				var peer net.Conn
-				connection, _, err := client.sessions.dialShadowsocks(context.Background(), authority.Data, "line-21.transocks.invalid", 1, func(_ context.Context, network, address string) (net.Conn, error) {
+				connection, _, err := NewShadowsocksTransport(client.sessions).dial(context.Background(), authority.Data, "line-21.transocks.invalid", 1, func(_ context.Context, network, address string) (net.Conn, error) {
 					dials++
 					if network != "tcp" || address != "127.0.0.1:"+strconv.Itoa(12340+dials) {
 						t.Error("did not dial returned endpoint")
@@ -146,7 +146,7 @@ func TestSessionManagerCachedRefusalReconnectsOnce(t *testing.T) {
 					var conn net.Conn
 					conn, peer = net.Pipe()
 					return conn, nil
-				}, "tcp", time.Second)
+				}, "tcp", time.Second, nil)
 				if connection != nil {
 					_ = connection.Close()
 					_ = peer.Close()
@@ -176,10 +176,10 @@ func TestSessionManagerRejectionAndProtocolMismatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			dials := 0
-			_, _, err = client.sessions.dialShadowsocks(context.Background(), authority.Data, "line-21.transocks.invalid", 1, func(context.Context, string, string) (net.Conn, error) {
+			_, _, err = NewShadowsocksTransport(client.sessions).dial(context.Background(), authority.Data, "line-21.transocks.invalid", 1, func(context.Context, string, string) (net.Conn, error) {
 				dials++
 				return nil, errors.New("must not dial")
-			}, "tcp", time.Second)
+			}, "tcp", time.Second, nil)
 			want := provider.ErrSessionRejected
 			if code == 40022 {
 				want = ErrBusinessCode
@@ -228,10 +228,10 @@ func TestNewLineProtocolIsLearnedLazily(t *testing.T) {
 		t.Fatalf("lazy discovery failed: calls=%d err=%v", calls.Load(), err)
 	}
 	node := current.Nodes[1]
-	_, _, err = driver.client.sessions.dialShadowsocks(context.Background(), current.Authorities[node.AuthorityID].Data, node.Host, node.Port, func(context.Context, string, string) (net.Conn, error) {
+	_, _, err = NewShadowsocksTransport(driver.client.sessions).dial(context.Background(), current.Authorities[node.AuthorityID].Data, node.Host, node.Port, func(context.Context, string, string) (net.Conn, error) {
 		t.Error("mismatched protocol dialed")
 		return nil, errors.New("must not dial")
-	}, "tcp", time.Second)
+	}, "tcp", time.Second, nil)
 	if !errors.Is(err, ErrProtocolMismatch) {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestSessionManagerReconnectsRefusedLoopbackEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connection, config, err := client.sessions.dialShadowsocks(context.Background(), authority.Data, "line-21.transocks.invalid", 1, (&net.Dialer{}).DialContext, "tcp", time.Second)
+	connection, config, err := NewShadowsocksTransport(client.sessions).dial(context.Background(), authority.Data, "line-21.transocks.invalid", 1, (&net.Dialer{}).DialContext, "tcp", time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

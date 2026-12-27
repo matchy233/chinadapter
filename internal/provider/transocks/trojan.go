@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,65 +23,7 @@ import (
 	"github.com/oshinop/chinadapter/internal/provider"
 )
 
-// TrojanTransport implements conventional Trojan over TLS, optionally carrying
-// the byte stream in RFC 6455 binary WebSocket messages. UDP uses the same TLS
-// stream with Trojan's address/length/CRLF framing, not a separate UDP socket.
-type TrojanTransport struct {
-	sessions  *SessionManager
-	strictTLS bool
-}
-
-func NewTrojanTransport(sessions *SessionManager) *TrojanTransport {
-	return &TrojanTransport{sessions: sessions}
-}
-func (*TrojanTransport) Protocol() provider.Protocol { return TrojanProtocol }
-
-var (
-	_ provider.DatagramTransport = (*TrojanTransport)(nil)
-	_ provider.ProbeAddresser    = (*TrojanTransport)(nil)
-)
-
-func (*TrojanTransport) ProbeAddress(authority []byte, host string, port uint16) (string, error) {
-	return probeAddress(authority, host, port)
-}
-
-func (transport *TrojanTransport) RelayStream(ctx context.Context, request provider.RelayRequest) error {
-	if transport == nil || !validStreamRequest(ctx, request) {
-		return errors.New("transocks: invalid stream relay request")
-	}
-	address, err := socksAddress(request.Target)
-	if err != nil {
-		return err
-	}
-	upstream, _, err := transport.sessions.open(ctx, request.Authority, request.NodeHost, request.NodePort, TrojanProtocol, func(config liveConfig) (net.Conn, error) {
-		return transport.openTrojan(ctx, request.Dial, config.Host, config.Port, request.HandshakeTimeout, config.Trojan, 1, address)
-	})
-	if err != nil {
-		return err
-	}
-	defer upstream.Close()
-	if !request.Admit() {
-		return provider.ErrNoSession
-	}
-	if err := request.Ready(upstream.LocalAddr()); err != nil {
-		return err
-	}
-	return relayTransocks(ctx, request.Client, upstream)
-}
-
-func (transport *TrojanTransport) RelayDatagrams(ctx context.Context, request provider.DatagramRequest) error {
-	if transport == nil || !validDatagramRequest(ctx, request) {
-		return errors.New("transocks: invalid datagram relay request")
-	}
-	// Trojan ignores the initial address for UDP ASSOCIATE. Each record has its
-	// own destination; the conventional placeholder is 0.0.0.0:0.
-	upstream, _, err := transport.sessions.open(ctx, request.Authority, request.NodeHost, request.NodePort, TrojanProtocol, func(config liveConfig) (net.Conn, error) {
-		return transport.openTrojan(ctx, request.Dial, config.Host, config.Port, request.HandshakeTimeout, config.Trojan, 3, []byte{1, 0, 0, 0, 0, 0, 0})
-	})
-	if err != nil {
-		return err
-	}
-	defer upstream.Close()
+func relayTrojanDatagrams(ctx context.Context, request provider.DatagramRequest, upstream net.Conn) error {
 	if !request.Admit() {
 		return provider.ErrNoSession
 	}
@@ -124,7 +65,7 @@ func trojanHeader(password string, command byte, address []byte) []byte {
 	return append(header, '\r', '\n')
 }
 
-func (transport *TrojanTransport) tlsConfig(host string, entry trojanEntry) *tls.Config {
+func (transport *Transport) tlsConfig(host string, entry trojanEntry) *tls.Config {
 	config := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
 		ServerName:         cmp.Or(entry.SNI, host),
@@ -136,7 +77,7 @@ func (transport *TrojanTransport) tlsConfig(host string, entry trojanEntry) *tls
 	return config
 }
 
-func (transport *TrojanTransport) openTrojan(ctx context.Context, dial provider.DialContextFunc, host string, port uint16, timeout time.Duration, entry trojanEntry, command byte, address []byte) (net.Conn, error) {
+func (transport *Transport) openTrojan(ctx context.Context, dial provider.DialContextFunc, host string, port uint16, timeout time.Duration, entry trojanEntry, command byte, address []byte) (net.Conn, error) {
 	connection, err := dialTransocks(ctx, dial, "tcp", host, port, timeout)
 	if err != nil {
 		return nil, err

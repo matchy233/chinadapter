@@ -30,43 +30,13 @@ const (
 // ErrProtocol identifies an invalid or unauthenticated upstream frame.
 var ErrProtocol = errors.New("transocks: invalid upstream protocol frame")
 
-// ShadowsocksTransport implements SIP004 AEAD streams and native UDP packets.
-// The immutable node pin resolves to its own line's current tunnel endpoint.
-type ShadowsocksTransport struct{ sessions *SessionManager }
-
-func NewShadowsocksTransport(sessions *SessionManager) *ShadowsocksTransport {
-	return &ShadowsocksTransport{sessions: sessions}
-}
-func (*ShadowsocksTransport) Protocol() provider.Protocol { return ShadowsocksProtocol }
-
-var (
-	_ provider.DatagramTransport = (*ShadowsocksTransport)(nil)
-	_ provider.ProbeAddresser    = (*ShadowsocksTransport)(nil)
-)
-
-func (*ShadowsocksTransport) ProbeAddress(authority []byte, host string, port uint16) (string, error) {
-	return probeAddress(authority, host, port)
-}
-
-func (transport *ShadowsocksTransport) RelayStream(ctx context.Context, request provider.RelayRequest) error {
-	if transport == nil || !validStreamRequest(ctx, request) {
-		return errors.New("transocks: invalid stream relay request")
-	}
-	address, err := socksAddress(request.Target)
-	if err != nil {
-		return err
-	}
-	upstream, config, err := transport.sessions.dialShadowsocks(ctx, request.Authority, request.NodeHost, request.NodePort, request.Dial, "tcp", request.HandshakeTimeout)
-	if err != nil {
-		return err
-	}
-	defer upstream.Close()
+func relayShadowsocksStream(ctx context.Context, request provider.RelayRequest, upstream net.Conn, entry shadowsocksEntry, address []byte) error {
 	stop := context.AfterFunc(ctx, func() { _ = upstream.Close() })
 	defer stop()
 	if err := upstream.SetDeadline(time.Now().Add(request.HandshakeTimeout)); err != nil {
 		return err
 	}
-	stream, err := newSSStream(upstream, config.SS)
+	stream, err := newSSStream(upstream, entry)
 	if err != nil {
 		return err
 	}
@@ -85,16 +55,7 @@ func (transport *ShadowsocksTransport) RelayStream(ctx context.Context, request 
 	return relayTransocks(ctx, request.Client, stream)
 }
 
-func (transport *ShadowsocksTransport) RelayDatagrams(ctx context.Context, request provider.DatagramRequest) error {
-	if transport == nil || !validDatagramRequest(ctx, request) {
-		return errors.New("transocks: invalid datagram relay request")
-	}
-	upstream, config, err := transport.sessions.dialShadowsocks(ctx, request.Authority, request.NodeHost, request.NodePort, request.Dial, "udp", request.HandshakeTimeout)
-	if err != nil {
-		return err
-	}
-	defer upstream.Close()
-	entry := config.SS
+func relayShadowsocksDatagrams(ctx context.Context, request provider.DatagramRequest, upstream net.Conn, entry shadowsocksEntry) error {
 	key, err := ssMasterKey(entry)
 	if err != nil {
 		return err

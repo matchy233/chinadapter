@@ -9,7 +9,6 @@ import (
 	"net"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/oshinop/chinadapter/internal/provider"
 )
@@ -57,17 +56,6 @@ type SessionManager struct {
 
 func NewSessionManager(client *Client) *SessionManager {
 	return &SessionManager{client: client, cache: make(map[sessionKey]cachedSession, 2), pending: make(map[sessionKey]*pendingSession), observed: make(map[sessionKey]provider.Protocol)}
-}
-
-// NewTransports shares the client's manager with protocol discovery in Driver.
-func NewTransports(client *Client, strictTrojanTLS bool) (*ShadowsocksTransport, *TrojanTransport) {
-	var sessions *SessionManager
-	if client != nil {
-		sessions = client.sessions
-	}
-	trojan := NewTrojanTransport(sessions)
-	trojan.strictTLS = strictTrojanTLS
-	return NewShadowsocksTransport(sessions), trojan
 }
 
 func keyFor(session storedSession, lineID int64) sessionKey {
@@ -192,10 +180,4 @@ func (manager *SessionManager) open(ctx context.Context, data []byte, host strin
 	}
 	connection, err = open(config)
 	return connection, config, err
-}
-
-func (manager *SessionManager) dialShadowsocks(ctx context.Context, data []byte, host string, port uint16, dial provider.DialContextFunc, network string, timeout time.Duration) (net.Conn, liveConfig, error) {
-	return manager.open(ctx, data, host, port, ShadowsocksProtocol, func(config liveConfig) (net.Conn, error) {
-		return dialTransocks(ctx, dial, network, config.Host, config.Port, timeout)
-	})
 }
