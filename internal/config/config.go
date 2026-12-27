@@ -74,9 +74,26 @@ type Proxy struct {
 	HandshakeTimeout Duration `yaml:"handshakeTimeout"`
 }
 
+type TrojanTLSMode string
+
+const (
+	trojanTLSProvider TrojanTLSMode = "provider"
+	trojanTLSStrict   TrojanTLSMode = "strict"
+)
+
+func (m TrojanTLSMode) Strict() bool { return m == trojanTLSStrict }
+
+func (m TrojanTLSMode) validate() error {
+	if m != trojanTLSProvider && m != trojanTLSStrict {
+		return errors.New("provider.transocksTrojanTLS must be provider or strict")
+	}
+	return nil
+}
+
 type Provider struct {
-	RequestTimeout  Duration `yaml:"requestTimeout"`
-	RefreshInterval Duration `yaml:"refreshInterval"`
+	RequestTimeout     Duration      `yaml:"requestTimeout"`
+	RefreshInterval    Duration      `yaml:"refreshInterval"`
+	TransocksTrojanTLS TrojanTLSMode `yaml:"transocksTrojanTLS"`
 }
 
 type Config struct {
@@ -130,6 +147,7 @@ func Default() Config {
 		},
 		Provider: Provider{
 			RequestTimeout: Duration(15 * time.Second), RefreshInterval: Duration(2 * time.Hour),
+			TransocksTrojanTLS: trojanTLSProvider,
 		},
 	}
 }
@@ -166,6 +184,9 @@ func (c *Config) applyDefaults() {
 	if c.Provider.RefreshInterval == 0 {
 		c.Provider.RefreshInterval = defaults.Provider.RefreshInterval
 	}
+	if c.Provider.TransocksTrojanTLS == "" {
+		c.Provider.TransocksTrojanTLS = defaults.Provider.TransocksTrojanTLS
+	}
 }
 
 func (c Config) Validate() error {
@@ -193,7 +214,7 @@ func (c Config) Validate() error {
 	if err := validateDurationRange("provider.refreshInterval", c.Provider.RefreshInterval.Value(), minRefreshInterval, maxRefreshInterval); err != nil {
 		return err
 	}
-	return nil
+	return c.Provider.TransocksTrojanTLS.validate()
 }
 
 func openOrCreate(path string) (*os.File, error) {
