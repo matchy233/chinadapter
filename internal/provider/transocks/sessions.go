@@ -60,12 +60,14 @@ func NewSessionManager(client *Client) *SessionManager {
 }
 
 // NewTransports shares the client's manager with protocol discovery in Driver.
-func NewTransports(client *Client) (*ShadowsocksTransport, *TrojanTransport) {
+func NewTransports(client *Client, strictTrojanTLS bool) (*ShadowsocksTransport, *TrojanTransport) {
 	var sessions *SessionManager
 	if client != nil {
 		sessions = client.sessions
 	}
-	return NewShadowsocksTransport(sessions), NewTrojanTransport(sessions)
+	trojan := NewTrojanTransport(sessions)
+	trojan.strictTLS = strictTrojanTLS
+	return NewShadowsocksTransport(sessions), trojan
 }
 
 func keyFor(session storedSession, lineID int64) sessionKey {

@@ -21,6 +21,8 @@ chinadapter runs with Docker Compose on a Linux machine.
 2. Start it with `docker compose up -d`.
 3. Open `http://<your-server>:10809`, choose an access token, link your accounts, and copy the subscription link into your client.
 
+With a build from this branch, uncomment `transocksTrojanTLS: strict` under `provider` in [`config.yaml`](config.yaml) and restart chinadapter to verify the certificate of every Transocks Trojan relay. The default (`provider`) follows each line's settings. The image in `compose.yaml` comes from upstream.
+
 ## Development
 
 The Go backend lives in `cmd/` and `internal/`, and the web console in `web/`. See [`docs/design.md`](docs/design.md) for how the pieces fit together.

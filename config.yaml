@@ -25,9 +25,11 @@ proxy:
   # Timeout for the upstream protocol handshake (valid range: 1s through 1m).
   handshakeTimeout: 15s
 
-# Provider API request and refresh scheduling; its origin is fixed above.
+# Provider settings.
 provider:
   # Per-request timeout (valid range: 1s through 15s).
   requestTimeout: 15s
   # Background refresh cadence (valid range: 15m through 24h).
   refreshInterval: 2h
+  # By default, each Transocks Trojan line decides whether to verify its relay certificate.
+  # transocksTrojanTLS: strict

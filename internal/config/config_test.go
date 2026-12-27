@@ -55,8 +55,29 @@ func TestLoadValidConfig(t *testing.T) {
 		cfg.ManagementAddress() != "127.0.0.1:10809" || cfg.ProxyAddress() != "127.0.0.1:10808" ||
 		cfg.Management.SessionTTL.Value() != 30*time.Minute || cfg.Proxy.DialTimeout.Value() != 10*time.Second ||
 		cfg.Proxy.HandshakeTimeout.Value() != 15*time.Second || cfg.Provider.RequestTimeout.Value() != 15*time.Second ||
-		cfg.Provider.RefreshInterval.Value() != 2*time.Hour {
+		cfg.Provider.RefreshInterval.Value() != 2*time.Hour || cfg.Provider.TransocksTrojanTLS != "provider" {
 		t.Fatalf("unexpected config: %#v", cfg)
+	}
+}
+
+func TestLoadTransocksTrojanTLS(t *testing.T) {
+	for _, tc := range []struct {
+		mode   string
+		strict bool
+	}{
+		{"provider", false},
+		{"strict", true},
+	} {
+		cfg, err := Load(writeConfig(t, validConfig+"  transocksTrojanTLS: "+tc.mode+"\n"))
+		if err != nil {
+			t.Fatalf("Load %s: %v", tc.mode, err)
+		}
+		if got := cfg.Provider.TransocksTrojanTLS.Strict(); got != tc.strict {
+			t.Fatalf("strict verification for %q = %t, want %t", tc.mode, got, tc.strict)
+		}
+	}
+	if _, err := Load(writeConfig(t, validConfig+"  transocksTrojanTLS: strcit\n")); err == nil || !strings.Contains(err.Error(), "provider.transocksTrojanTLS") {
+		t.Fatalf("misspelled TLS policy must fail with the field name, got %v", err)
 	}
 }
 

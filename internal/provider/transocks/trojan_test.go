@@ -56,9 +56,20 @@ func startTrojanReference(t *testing.T, useWS bool, handler func(net.Conn) error
 	certificate := testTrojanCertificate(t)
 	sni := make(chan string, 1)
 	result := make(chan error, 1)
-	secure := tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}, GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) { sni <- hello.ServerName; return nil, nil }})
+	secure := tls.NewListener(listener, &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{certificate},
+		NextProtos:   []string{"http/1.1"},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			sni <- hello.ServerName
+			return nil, nil
+		},
+	})
 	if useWS {
 		server := &http.Server{ReadHeaderTimeout: 3 * time.Second, Handler: websocket.Server{Handshake: func(config *websocket.Config, request *http.Request) error {
+			if request.TLS == nil || request.TLS.NegotiatedProtocol != "http/1.1" {
+				return errors.New("WebSocket relay did not negotiate HTTP/1.1")
+			}
 			if request.Host != "front.test" || request.URL.RequestURI() != "/tunnel?x=1" {
 				return fmt.Errorf("wrong WS host/path")
 			}
@@ -283,11 +294,12 @@ func TestTrojanCertificateAndAdmission(t *testing.T) {
 			})
 			entry := trojanEntry{Password: "password", SNI: "relay.test", Verify: verify}
 			authority, sessions := testTrojanTunnel(t, host, port, entry)
+			_, transport := NewTransports(sessions.client, false)
 			client, local := net.Pipe()
 			defer client.Close()
 			defer local.Close()
 			ready := false
-			err := NewTrojanTransport(sessions).RelayStream(context.Background(), provider.RelayRequest{Dial: testPinnedDial(t, "tcp", host, port), Client: local, NodeHost: host, NodePort: port, Target: provider.Target{Host: "127.0.0.1", Port: 80}, Authority: authority.Data, HandshakeTimeout: 3 * time.Second, Admit: func() bool { return false }, Ready: func(net.Addr) error { ready = true; return nil }})
+			err := transport.RelayStream(context.Background(), provider.RelayRequest{Dial: testPinnedDial(t, "tcp", host, port), Client: local, NodeHost: host, NodePort: port, Target: provider.Target{Host: "127.0.0.1", Port: 80}, Authority: authority.Data, HandshakeTimeout: 3 * time.Second, Admit: func() bool { return false }, Ready: func(net.Addr) error { ready = true; return nil }})
 			if ready {
 				t.Fatal("Ready called on failed handshake/admission")
 			}
@@ -304,6 +316,54 @@ func TestTrojanCertificateAndAdmission(t *testing.T) {
 			serverErr := <-server
 			if !verify && serverErr != nil {
 				t.Fatal(serverErr)
+			}
+		})
+	}
+}
+
+func TestStrictTrojanTLSRejectsUntrustedRelay(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		udp, ws bool
+	}{
+		{name: "TCP"},
+		{name: "TCP over WebSocket", ws: true},
+		{name: "UDP", udp: true},
+		{name: "UDP over WebSocket", udp: true, ws: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host, port, _, _ := startTrojanReference(t, tc.ws, func(conn net.Conn) error {
+				var first [1]byte
+				_, err := conn.Read(first[:])
+				return err
+			})
+			entry := trojanEntry{Password: "password", SNI: "relay.test", Verify: false}
+			if tc.ws {
+				entry.WebSocket = &trojanWebSocket{Host: "front.test", Path: "/tunnel?x=1"}
+			}
+			authority, sessions := testTrojanTunnel(t, host, port, entry)
+			_, transport := NewTransports(sessions.client, true)
+			client, peer := net.Pipe()
+			defer client.Close()
+			defer peer.Close()
+			dial := testPinnedDial(t, "tcp", host, port)
+			admit := func() bool { t.Error("admitted untrusted relay"); return false }
+			ready := func(net.Addr) error { return errors.New("unexpected ready") }
+			var err error
+			if tc.udp {
+				err = transport.RelayDatagrams(t.Context(), provider.DatagramRequest{
+					Dial: dial, Control: client, Packets: newTestPackets(), NodeHost: host, NodePort: port,
+					Authority: authority.Data, HandshakeTimeout: 3 * time.Second, Admit: admit, Ready: ready,
+				})
+			} else {
+				err = transport.RelayStream(t.Context(), provider.RelayRequest{
+					Dial: dial, Client: client, NodeHost: host, NodePort: port, Target: provider.Target{Host: "example.org", Port: 443},
+					Authority: authority.Data, HandshakeTimeout: 3 * time.Second, Admit: admit, Ready: ready,
+				})
+			}
+			var unknown x509.UnknownAuthorityError
+			if !errors.As(err, &unknown) {
+				t.Fatalf("expected certificate verification failure, got %v", err)
 			}
 		})
 	}

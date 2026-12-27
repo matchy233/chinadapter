@@ -215,7 +215,10 @@ proxy:
 provider:
   requestTimeout: 15s
   refreshInterval: 2h
+  transocksTrojanTLS: provider
 ```
+
+`provider.transocksTrojanTLS` defaults to `provider`, which follows each line's `ssl.verify` setting. In `strict` mode, TCP and UDP connections must pass certificate chain and hostname verification before any WebSocket upgrade or Trojan request. Lines with untrusted or mismatched certificates fail to connect. The setting leaves Shadowsocks and the Transocks HTTPS API unchanged.
 
 `listenAddr` is one canonical numeric IPv4 or IPv6 address used by both listeners; `management.port` and `proxy.port` must differ. `hostname` is an optional bare DNS name used by management admission and client-facing advertisements, not by socket binding. A missing configuration file generates `listenAddr: 127.0.0.1` with ports `10809` and `10808`; the checked-in host-network deployment uses `0.0.0.0`.
 

@@ -2,6 +2,7 @@ package transocks
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
@@ -26,7 +27,10 @@ import (
 // TrojanTransport implements conventional Trojan over TLS, optionally carrying
 // the byte stream in RFC 6455 binary WebSocket messages. UDP uses the same TLS
 // stream with Trojan's address/length/CRLF framing, not a separate UDP socket.
-type TrojanTransport struct{ sessions *SessionManager }
+type TrojanTransport struct {
+	sessions  *SessionManager
+	strictTLS bool
+}
 
 func NewTrojanTransport(sessions *SessionManager) *TrojanTransport {
 	return &TrojanTransport{sessions: sessions}
@@ -51,7 +55,7 @@ func (transport *TrojanTransport) RelayStream(ctx context.Context, request provi
 		return err
 	}
 	upstream, _, err := transport.sessions.open(ctx, request.Authority, request.NodeHost, request.NodePort, TrojanProtocol, func(config liveConfig) (net.Conn, error) {
-		return openTrojan(ctx, request.Dial, config.Host, config.Port, request.HandshakeTimeout, config.Trojan, 1, address)
+		return transport.openTrojan(ctx, request.Dial, config.Host, config.Port, request.HandshakeTimeout, config.Trojan, 1, address)
 	})
 	if err != nil {
 		return err
@@ -73,7 +77,7 @@ func (transport *TrojanTransport) RelayDatagrams(ctx context.Context, request pr
 	// Trojan ignores the initial address for UDP ASSOCIATE. Each record has its
 	// own destination; the conventional placeholder is 0.0.0.0:0.
 	upstream, _, err := transport.sessions.open(ctx, request.Authority, request.NodeHost, request.NodePort, TrojanProtocol, func(config liveConfig) (net.Conn, error) {
-		return openTrojan(ctx, request.Dial, config.Host, config.Port, request.HandshakeTimeout, config.Trojan, 3, []byte{1, 0, 0, 0, 0, 0, 0})
+		return transport.openTrojan(ctx, request.Dial, config.Host, config.Port, request.HandshakeTimeout, config.Trojan, 3, []byte{1, 0, 0, 0, 0, 0, 0})
 	})
 	if err != nil {
 		return err
@@ -120,7 +124,19 @@ func trojanHeader(password string, command byte, address []byte) []byte {
 	return append(header, '\r', '\n')
 }
 
-func openTrojan(ctx context.Context, dial provider.DialContextFunc, host string, port uint16, timeout time.Duration, entry trojanEntry, command byte, address []byte) (net.Conn, error) {
+func (transport *TrojanTransport) tlsConfig(host string, entry trojanEntry) *tls.Config {
+	config := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		ServerName:         cmp.Or(entry.SNI, host),
+		InsecureSkipVerify: !(entry.Verify || transport.strictTLS),
+	}
+	if entry.WebSocket != nil {
+		config.NextProtos = []string{"http/1.1"}
+	}
+	return config
+}
+
+func (transport *TrojanTransport) openTrojan(ctx context.Context, dial provider.DialContextFunc, host string, port uint16, timeout time.Duration, entry trojanEntry, command byte, address []byte) (net.Conn, error) {
 	connection, err := dialTransocks(ctx, dial, "tcp", host, port, timeout)
 	if err != nil {
 		return nil, err
@@ -136,15 +152,7 @@ func openTrojan(ctx context.Context, dial provider.DialContextFunc, host string,
 	if err := connection.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return nil, err
 	}
-	sni := entry.SNI
-	if sni == "" {
-		sni = host
-	}
-	config := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: sni, InsecureSkipVerify: !entry.Verify}
-	if entry.WebSocket != nil {
-		config.NextProtos = []string{"http/1.1"}
-	}
-	secure := tls.Client(connection, config)
+	secure := tls.Client(connection, transport.tlsConfig(host, entry))
 	handshakeContext, cancel := context.WithTimeout(ctx, timeout)
 	err = secure.HandshakeContext(handshakeContext)
 	cancel()
