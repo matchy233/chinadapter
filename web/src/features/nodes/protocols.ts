@@ -3,6 +3,7 @@ const protocolLabels: Record<string, string> = {
     "kuaifan-wifiin": "WIFIIN",
     "kuaifan-speedin": "SPEEDIN",
     "quickfox-native": "QF Native",
+    "transocks-line": "Transocks",
     "transocks-ss": "Shadowsocks",
     "transocks-trojan": "Trojan",
     "baidu-http": "HTTP CONNECT",

@@ -248,9 +248,16 @@ func parseTunnelConfig(config tunnelConfig) (liveConfig, error) {
 }
 
 func (line line) node(protocol provider.Protocol) (provider.Node, error) {
-	authorityID := shadowsocksAuthorityID
-	if protocol == TrojanProtocol {
+	var authorityID string
+	switch protocol {
+	case LineProtocol:
+		authorityID = lineAuthorityID
+	case ShadowsocksProtocol:
+		authorityID = shadowsocksAuthorityID
+	case TrojanProtocol:
 		authorityID = trojanAuthorityID
+	default:
+		return provider.Node{}, ErrSchema
 	}
 	// Catalog domain/IP/detectPort are optional probe endpoints, not guaranteed
 	// unique line identities. The positive catalog ID is the stable line pin.

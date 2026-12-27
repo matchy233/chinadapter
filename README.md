@@ -21,6 +21,8 @@ chinadapter runs with Docker Compose on a Linux machine.
 2. Start it with `docker compose up -d`.
 3. Open `http://<your-server>:10809`, choose an access token, link your accounts, and copy the subscription link into your client.
 
+Transocks loads your line list when you sign in. The first connection to a line requests its tunnel settings. If Transocks rate-limits that request, stay signed in and try the line later.
+
 With a build from this branch, uncomment `transocksTrojanTLS: strict` under `provider` in [`config.yaml`](config.yaml) and restart chinadapter to verify the certificate of every Transocks Trojan relay. The default (`provider`) follows each line's settings. The image in `compose.yaml` comes from upstream.
 
 ## Development

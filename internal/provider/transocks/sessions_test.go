@@ -224,20 +224,24 @@ func TestNewLineProtocolIsLearnedLazily(t *testing.T) {
 	}
 	expanded.Store(true)
 	current, err = driver.Refresh(context.Background(), current)
-	if err != nil || calls.Load() != 1 || len(current.Nodes) != 2 || current.Nodes[1].Protocol != ShadowsocksProtocol {
+	if err != nil || calls.Load() != 0 || len(current.Nodes) != 2 || current.Nodes[1].Protocol != LineProtocol {
 		t.Fatalf("lazy discovery failed: calls=%d err=%v", calls.Load(), err)
 	}
 	node := current.Nodes[1]
-	_, _, err = NewShadowsocksTransport(driver.client.sessions).dial(context.Background(), current.Authorities[node.AuthorityID].Data, node.Host, node.Port, func(context.Context, string, string) (net.Conn, error) {
-		t.Error("mismatched protocol dialed")
-		return nil, errors.New("must not dial")
-	}, "tcp", time.Second, nil)
-	if !errors.Is(err, ErrProtocolMismatch) {
-		t.Fatal(err)
+	transport, _, _ := NewTransports(driver.client, true)
+	reached := errors.New("reached pinned endpoint")
+	_, config, err := transport.dial(context.Background(), current.Authorities[node.AuthorityID].Data, node.Host, node.Port, func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" || address != "trojan.example.invalid:443" {
+			t.Fatal("wrong endpoint")
+		}
+		return nil, reached
+	}, "udp", time.Second, nil)
+	if !errors.Is(err, reached) || config.Protocol != TrojanProtocol || calls.Load() != 1 {
+		t.Fatalf("first request did not choose Trojan: %v", err)
 	}
 	current, err = driver.Refresh(context.Background(), current)
-	if err != nil || calls.Load() != 2 || current.Nodes[1].Protocol != TrojanProtocol {
-		t.Fatalf("observed Trojan was not corrected: calls=%d err=%v", calls.Load(), err)
+	if err != nil || calls.Load() != 1 || current.Nodes[1].Protocol != LineProtocol || current.Nodes[1].ID != node.ID {
+		t.Fatalf("refresh changed the selected line: calls=%d err=%v", calls.Load(), err)
 	}
 }
 

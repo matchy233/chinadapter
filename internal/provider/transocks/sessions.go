@@ -64,11 +64,18 @@ func keyFor(session storedSession, lineID int64) sessionKey {
 	return sessionKey{account: sha256.Sum256(data), lineID: lineID}
 }
 
-func (manager *SessionManager) protocol(session storedSession, lineID int64) (provider.Protocol, bool) {
+func (manager *SessionManager) lineProtocol(session storedSession, lineID int64) provider.Protocol {
+	pin, known := session.Protocols[lineID]
+	if !known {
+		pin = LineProtocol
+	}
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
-	protocol, found := manager.observed[keyFor(session, lineID)]
-	return protocol, found
+	// A line pin must survive discovery. Changing it would rotate the node ID and SOCKS username.
+	if observed, ok := manager.observed[keyFor(session, lineID)]; ok && (pin != LineProtocol || observed == "") {
+		return observed
+	}
+	return pin
 }
 
 func (client *Client) connectConfig(ctx context.Context, session storedSession, lineID int64) (liveConfig, error) {
@@ -155,7 +162,7 @@ func (manager *SessionManager) resolve(ctx context.Context, session storedSessio
 	return config, false, err
 }
 
-func (manager *SessionManager) open(ctx context.Context, data []byte, host string, port uint16, protocol provider.Protocol, open func(liveConfig) (net.Conn, error)) (net.Conn, liveConfig, error) {
+func (manager *SessionManager) open(ctx context.Context, data []byte, host string, port uint16, open func(liveConfig) (net.Conn, error)) (net.Conn, liveConfig, error) {
 	session, lineID, err := authorityFor(data, host, port)
 	if err != nil {
 		return nil, liveConfig{}, err
@@ -164,9 +171,6 @@ func (manager *SessionManager) open(ctx context.Context, data []byte, host strin
 	if err != nil {
 		return nil, liveConfig{}, err
 	}
-	if config.Protocol != protocol {
-		return nil, liveConfig{}, ErrProtocolMismatch
-	}
 	connection, err := open(config)
 	if err == nil || !cached || (!errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, syscall.ECONNRESET)) {
 		return connection, config, err
@@ -174,9 +178,6 @@ func (manager *SessionManager) open(ctx context.Context, data []byte, host strin
 	config, _, err = manager.resolve(ctx, session, lineID, &config)
 	if err != nil {
 		return nil, liveConfig{}, err
-	}
-	if config.Protocol != protocol {
-		return nil, liveConfig{}, ErrProtocolMismatch
 	}
 	connection, err = open(config)
 	return connection, config, err

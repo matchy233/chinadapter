@@ -28,14 +28,15 @@ func NewTrojanTransport(sessions *SessionManager) *Transport {
 	return &Transport{sessions: sessions, protocol: TrojanProtocol}
 }
 
-func NewTransports(client *Client, strictTrojanTLS bool) (*Transport, *Transport) {
+func NewTransports(client *Client, strictTrojanTLS bool) (*Transport, *Transport, *Transport) {
 	var sessions *SessionManager
 	if client != nil {
 		sessions = client.sessions
 	}
+	line := &Transport{sessions: sessions, protocol: LineProtocol, strictTLS: strictTrojanTLS}
 	trojan := NewTrojanTransport(sessions)
 	trojan.strictTLS = strictTrojanTLS
-	return NewShadowsocksTransport(sessions), trojan
+	return line, NewShadowsocksTransport(sessions), trojan
 }
 
 func (transport *Transport) Protocol() provider.Protocol { return transport.protocol }
@@ -45,7 +46,10 @@ func (*Transport) ProbeAddress(authority []byte, host string, port uint16) (stri
 }
 
 func (transport *Transport) dial(ctx context.Context, data []byte, host string, port uint16, dial provider.DialContextFunc, network string, timeout time.Duration, address []byte) (net.Conn, liveConfig, error) {
-	return transport.sessions.open(ctx, data, host, port, transport.protocol, func(config liveConfig) (net.Conn, error) {
+	return transport.sessions.open(ctx, data, host, port, func(config liveConfig) (net.Conn, error) {
+		if transport.protocol != LineProtocol && config.Protocol != transport.protocol {
+			return nil, ErrProtocolMismatch
+		}
 		switch config.Protocol {
 		case ShadowsocksProtocol:
 			return dialTransocks(ctx, dial, network, config.Host, config.Port, timeout)

@@ -14,6 +14,8 @@ import (
 
 const (
 	ProviderID             provider.ID       = "transocks"
+	LineProtocol           provider.Protocol = "transocks-line"
+	lineAuthorityID                          = "line"
 	ShadowsocksProtocol    provider.Protocol = "transocks-ss"
 	TrojanProtocol         provider.Protocol = "transocks-trojan"
 	shadowsocksAuthorityID                   = "ss"
@@ -81,7 +83,7 @@ func (entry trojanEntry) valid() bool {
 }
 
 func encodeAuthority(protocol provider.Protocol, session storedSession, nodes map[string]int64, probes map[string]string) (provider.Authority, error) {
-	if (protocol != ShadowsocksProtocol && protocol != TrojanProtocol) || !session.valid() || len(nodes) == 0 || len(nodes) > maxAuthorityNodes || len(probes) > len(nodes) {
+	if (protocol != LineProtocol && protocol != ShadowsocksProtocol && protocol != TrojanProtocol) || !session.valid() || len(nodes) == 0 || len(nodes) > maxAuthorityNodes || len(probes) > len(nodes) {
 		return provider.Authority{}, ErrInvalidAuthority
 	}
 	for key, id := range nodes {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -84,7 +85,7 @@ func TestDriverLoginAndRefreshSnapshot(t *testing.T) {
 	if err := provider.ValidateSnapshot(snapshot, ProviderID, fixtureNow); err != nil {
 		t.Fatal(err)
 	}
-	if driver.ID() != ProviderID || len(snapshot.Nodes) != 2 || len(snapshot.Authorities) != 2 || snapshot.Account.Tier != "Pro" || snapshot.Account.Display != "f•••@example.invalid" || !snapshot.ExpiresAt.Equal(fixtureNow.Add(time.Hour)) || connectCalls.Load() != 3 {
+	if driver.ID() != ProviderID || len(snapshot.Nodes) != 3 || len(snapshot.Authorities) != 1 || snapshot.Account.Tier != "Pro" || snapshot.Account.Display != "f•••@example.invalid" || !snapshot.ExpiresAt.Equal(fixtureNow.Add(time.Hour)) || connectCalls.Load() != 0 {
 		t.Fatal("snapshot mapping differs")
 	}
 	for _, secret := range []string{"never-retain-login-password", "fixture-ss-password", "trojan-first-password", "fixture-boost-session", "fixture@example.invalid"} {
@@ -98,13 +99,13 @@ func TestDriverLoginAndRefreshSnapshot(t *testing.T) {
 	}
 	for index, node := range snapshot.Nodes {
 		session, lineID, err := authorityFor(snapshot.Authorities[node.AuthorityID].Data, node.Host, node.Port)
-		if err != nil || !session.valid() || lineID != int64(21+index) || node.Host != fmt.Sprintf("line-%d.transocks.invalid", lineID) || node.Port != 1 {
+		if err != nil || node.Protocol != LineProtocol || !session.valid() || lineID != int64(21+index) || node.Host != fmt.Sprintf("line-%d.transocks.invalid", lineID) || node.Port != 1 {
 			t.Fatal("authority did not pin the stable catalog line")
 		}
 		// Probes dial the catalog detect endpoint, never the synthetic route or
-		// a connect slot; line 22 advertises none.
+		// a connect slot. Only the first line advertises a probe address.
 		probe, err := probeAddress(snapshot.Authorities[node.AuthorityID].Data, node.Host, node.Port)
-		if lineID == 21 && (err != nil || probe != "192.0.2.10:80") || lineID == 22 && !errors.Is(err, ErrNoProbeAddress) {
+		if lineID == 21 && (err != nil || probe != "192.0.2.10:80") || lineID != 21 && !errors.Is(err, ErrNoProbeAddress) {
 			t.Fatalf("line %d probe address = %q, %v", lineID, probe, err)
 		}
 		for _, secret := range []string{"fixture-ss-password", "trojan-first-password", "fixture-boost-session", "never-retain-login-password"} {
@@ -119,8 +120,6 @@ func TestDriverLoginAndRefreshSnapshot(t *testing.T) {
 			t.Fatal("node metadata contains authority")
 		}
 	}
-	// A new connect returns a different endpoint. Catalog route identities must
-	// remain unchanged and Refresh must not reconnect any known line.
 	if _, _, err := driver.client.sessions.resolve(context.Background(), fixtureSession(t), 21, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +127,7 @@ func TestDriverLoginAndRefreshSnapshot(t *testing.T) {
 	if err != nil || !refreshed.Valid() {
 		t.Fatal("refresh failed", err)
 	}
-	if loginCalls.Load() != 1 || connectCalls.Load() != 4 || string(snapshot.RefreshState) != string(refreshed.RefreshState) || snapshot.Nodes[0].ID != refreshed.Nodes[0].ID || snapshot.Nodes[1].ID != refreshed.Nodes[1].ID {
+	if loginCalls.Load() != 1 || connectCalls.Load() != 1 || string(snapshot.RefreshState) != string(refreshed.RefreshState) || snapshot.Nodes[0].ID != refreshed.Nodes[0].ID || snapshot.Nodes[1].ID != refreshed.Nodes[1].ID || snapshot.Nodes[2].ID != refreshed.Nodes[2].ID {
 		t.Fatal("refresh logged in, connected known lines, or changed stable identity")
 	}
 }
@@ -214,7 +213,7 @@ func TestDriverKeepsDistinctCatalogLinesWithSharedTunnelEndpoints(t *testing.T) 
 	}
 }
 
-func TestDriverNoUsableProtocolsDoesNotInventAuthority(t *testing.T) {
+func TestDriverRejectsUnsupportedLineBeforeDial(t *testing.T) {
 	driver := fixtureDriver(t, func(w http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/api/1/login":
@@ -227,8 +226,21 @@ func TestDriverNoUsableProtocolsDoesNotInventAuthority(t *testing.T) {
 			writeFixtureConnect(w, tunnelConfig{Proto: new(1)})
 		}
 	})
-	if _, err := driver.Login(context.Background(), provider.Credentials{InstallationID: "installation", Fields: map[string]string{provider.FieldAccount: "fixture@example.invalid", provider.FieldPassword: "password"}}); !errors.Is(err, ErrNoUsableNodes) {
-		t.Fatal("unsupported protocols became usable", err)
+	snapshot, err := driver.Login(context.Background(), provider.Credentials{InstallationID: "installation", Fields: map[string]string{provider.FieldAccount: "fixture@example.invalid", provider.FieldPassword: "password"}})
+	if err != nil || len(snapshot.Nodes) != 1 {
+		t.Fatalf("expected one catalog line: %v", err)
+	}
+	node := snapshot.Nodes[0]
+	transport, _, _ := NewTransports(driver.client, false)
+	_, _, err = transport.dial(context.Background(), snapshot.Authorities[node.AuthorityID].Data, node.Host, node.Port, func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("unsupported protocol reached dial")
+		return nil, errors.ErrUnsupported
+	}, "tcp", time.Second, nil)
+	if !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("unsupported line: %v", err)
+	}
+	if _, err := driver.Refresh(context.Background(), snapshot); !errors.Is(err, ErrNoUsableNodes) {
+		t.Fatalf("unsupported line survived refresh: %v", err)
 	}
 }
 
@@ -260,7 +272,7 @@ func TestDriverRefreshRejectsChangedAccountBeforeConnect(t *testing.T) {
 	if _, err := driver.Refresh(context.Background(), current); !errors.Is(err, provider.ErrNoSession) {
 		t.Fatal("changed account accepted", err)
 	}
-	if connects.Load() != 1 {
+	if connects.Load() != 0 {
 		t.Fatal("refresh acquired another account's tunnel authority")
 	}
 	current.RefreshState = []byte(`{"token":"invalid-state"}`)

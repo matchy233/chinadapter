@@ -19,8 +19,6 @@ type DriverConfig struct {
 	Clock           func() time.Time
 }
 
-// Driver discovers protocols once at login, then publishes stable catalog line
-// identities. Refresh and relays never retain the login password.
 type Driver struct {
 	client          *Client
 	refreshInterval time.Duration
@@ -65,7 +63,7 @@ func (driver *Driver) Login(ctx context.Context, credentials provider.Credential
 	if profile.UserID != login.UserID {
 		return provider.Snapshot{}, ErrSchema
 	}
-	snapshot, err := driver.snapshot(ctx, stored, provider.RedactAccount(account), profile, true)
+	snapshot, err := driver.snapshot(ctx, stored, provider.RedactAccount(account), profile)
 	if err != nil {
 		return provider.Snapshot{}, err
 	}
@@ -92,7 +90,7 @@ func (driver *Driver) Refresh(ctx context.Context, current provider.Snapshot) (p
 	if strconv.FormatInt(profile.UserID, 10) != current.Account.UserID {
 		return provider.Snapshot{}, provider.ErrNoSession
 	}
-	return driver.snapshot(ctx, stored, current.Account.Display, profile, false)
+	return driver.snapshot(ctx, stored, current.Account.Display, profile)
 }
 
 func decodeStoredSession(data []byte) (storedSession, error) {
@@ -103,7 +101,7 @@ func decodeStoredSession(data []byte) (storedSession, error) {
 	return stored, nil
 }
 
-func (driver *Driver) snapshot(ctx context.Context, stored storedSession, display string, profile accountPayload, discover bool) (provider.Snapshot, error) {
+func (driver *Driver) snapshot(ctx context.Context, stored storedSession, display string, profile accountPayload) (provider.Snapshot, error) {
 	now := driver.clock().UTC()
 	account, err := profile.account(display, now)
 	if err != nil {
@@ -113,32 +111,24 @@ func (driver *Driver) snapshot(ctx context.Context, stored storedSession, displa
 	if err != nil {
 		return provider.Snapshot{}, err
 	}
-	ssLines, trojanLines := make(map[string]int64), make(map[string]int64)
-	ssProbes, trojanProbes := make(map[string]string), make(map[string]string)
+	return driver.buildSnapshot(stored, profile, account, catalog, now)
+}
+
+func (driver *Driver) buildSnapshot(stored storedSession, profile accountPayload, account provider.Account, catalog catalog, now time.Time) (provider.Snapshot, error) {
+	type lineGroup struct {
+		protocol provider.Protocol
+		lines    map[string]int64
+		probes   map[string]string
+	}
+	groups := make(map[string]*lineGroup)
 	protocols := make(map[int64]provider.Protocol, len(catalog.Lines))
 	nodes := make([]provider.Node, 0, len(catalog.Lines))
 	for _, line := range catalog.Lines {
 		if !line.eligible(profile, account) {
 			continue
 		}
-		protocol, known := stored.Protocols[line.ID]
-		if observed, ok := driver.client.sessions.protocol(stored, line.ID); ok {
-			protocol, known = observed, true
-		}
-		if discover {
-			config, err := driver.client.connectConfig(ctx, stored, line.ID)
-			if err != nil {
-				return provider.Snapshot{}, err
-			}
-			protocol, known = config.Protocol, true
-		}
-		if known {
-			protocols[line.ID] = protocol
-		} else {
-			// New lines are learned on demand. A mismatch fails that connection;
-			// the next refresh publishes the observed protocol, never a fallback.
-			protocol = ShadowsocksProtocol
-		}
+		protocol := driver.client.sessions.lineProtocol(stored, line.ID)
+		protocols[line.ID] = protocol
 		if protocol == "" {
 			continue
 		}
@@ -147,13 +137,14 @@ func (driver *Driver) snapshot(ctx context.Context, stored storedSession, displa
 			return provider.Snapshot{}, err
 		}
 		key := nodeKey(node.Host, node.Port)
-		lines, probes := ssLines, ssProbes
-		if protocol != ShadowsocksProtocol {
-			lines, probes = trojanLines, trojanProbes
+		group := groups[node.AuthorityID]
+		if group == nil {
+			group = &lineGroup{protocol: protocol, lines: make(map[string]int64), probes: make(map[string]string)}
+			groups[node.AuthorityID] = group
 		}
-		lines[key] = line.ID
+		group.lines[key] = line.ID
 		if address := line.probeAddress(); address != "" {
-			probes[key] = address
+			group.probes[key] = address
 		}
 		nodes = append(nodes, node)
 	}
@@ -161,21 +152,13 @@ func (driver *Driver) snapshot(ctx context.Context, stored storedSession, displa
 		return provider.Snapshot{}, ErrNoUsableNodes
 	}
 	stored.Protocols = protocols
-	authorities := make(map[string]provider.Authority, 2)
-	for _, table := range []struct {
-		id       string
-		protocol provider.Protocol
-		lines    map[string]int64
-		probes   map[string]string
-	}{{shadowsocksAuthorityID, ShadowsocksProtocol, ssLines, ssProbes}, {trojanAuthorityID, TrojanProtocol, trojanLines, trojanProbes}} {
-		if len(table.lines) == 0 {
-			continue
-		}
+	authorities := make(map[string]provider.Authority, len(groups))
+	for id, table := range groups {
 		authority, err := encodeAuthority(table.protocol, stored, table.lines, table.probes)
 		if err != nil {
 			return provider.Snapshot{}, err
 		}
-		authorities[table.id] = authority
+		authorities[id] = authority
 	}
 	state, err := json.Marshal(stored)
 	if err != nil {

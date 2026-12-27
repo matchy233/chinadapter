@@ -106,12 +106,12 @@ func NewDaemon(cfg config.Config, stateDirectory, version string) (result *Daemo
 	if err != nil {
 		return nil, err
 	}
-	transocksSS, transocksTrojan := transocks.NewTransports(transocksClient, cfg.Provider.TransocksTrojanTLS.Strict())
+	transocksLine, transocksSS, transocksTrojan := transocks.NewTransports(transocksClient, cfg.Provider.TransocksTrojanTLS.Strict())
 	providers, err := provider.NewRegistry(
 		[]provider.Driver{kuaifanDriver, quickfoxDriver, transocksDriver, baidu.NewDriver(baidu.DriverConfig{})},
 		[]provider.Transport{
 			kuaifan.NewTransport(), kuaifan.NewSPEEDINTransport(), quickfox.NewTransport(),
-			transocksSS, transocksTrojan, baidu.NewTransport(),
+			transocksLine, transocksSS, transocksTrojan, baidu.NewTransport(),
 		},
 	)
 	if err != nil {
